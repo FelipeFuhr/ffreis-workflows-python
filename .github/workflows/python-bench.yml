@@ -12,11 +12,49 @@ on:
         type: string
         default: "."
       uv-extras:
-        description: "uv extras to install (e.g. dev)"
+        description: >-
+          uv extras to install, space-separated (e.g. "dev api"). "auto" (the
+          default) installs the `dev` extra if, and only if, this project
+          declares one.
+
+          "auto" exists because NO fixed default is correct for both packaging
+          styles, and both wrong answers are production bugs this repo has
+          already shipped:
+
+            - A literal "dev" (the default until v1.8.0) composed an INVALID
+              command for every PEP 735 caller. A project declaring dev under
+              [dependency-groups] and passing only `uv-groups: "dev"` still
+              inherited `--extra dev`, giving
+              `uv sync --frozen --extra dev --group dev`, which uv aborts:
+              "Extra `dev` is not defined in the project's
+              `optional-dependencies` table" (exit 2). The job died at install
+              with every later step SKIPPED — so the gate went red reporting a
+              result it never measured.
+
+            - A literal "" breaks the opposite caller, and silently. Extras
+              are never implicit in uv, so a legacy caller relying on the
+              default would install the project ALONE, exit 0, and then
+              lint/test a partial environment — possibly passing vacuously.
+
+          Groups need no sentinel: uv's own default-groups installs a `dev`
+          GROUP with no flag at all.
+
+          An explicit value is never second-guessed, only validated: a name
+          absent from [project.optional-dependencies] fails in the "Resolve uv
+          extras/groups" step, which names the real cause (wrong table, or a
+          typo) instead of leaving you uv's symptom-only abort. Pass "" for no
+          extras at all.
         type: string
-        default: "dev"
+        default: "auto"
       uv-groups:
-        description: "uv dependency-groups (PEP 735) to install (e.g. dev)"
+        description: >-
+          uv dependency-groups (PEP 735) to install, space-separated (e.g. "dev").
+
+          Independent of `uv-extras` — a name belongs to exactly one of the
+          two tables, and requesting it from the wrong one now fails in the
+          "Resolve uv extras/groups" step naming which table actually holds
+          it. Note uv installs a `dev` group via its own default-groups even
+          when this is empty.
         type: string
         default: ""
       bench-dir:
@@ -106,9 +144,168 @@ jobs:
           set -euo pipefail
           test -s uv.lock || (echo "uv.lock missing — run uv lock"; exit 1)
 
-      - name: Install deps (frozen)
+      - name: Resolve uv extras/groups
+        id: uvdeps
         env:
           UV_EXTRAS: ${{ inputs.uv-extras }}
+          UV_GROUPS: ${{ inputs.uv-groups }}
+          UV_AUTO_EXTRA: "dev"
+        run: |
+          set -euo pipefail
+          # Resolve `uv-extras` against what this project ACTUALLY declares, and
+          # validate every explicitly-requested extra/group, BEFORE uv runs.
+          #
+          # Why this step exists (both directions are measured, not assumed):
+          #
+          # 1. `uv-extras` used to default to a literal "dev". That silently
+          #    composed an INVALID command for every PEP 735 caller: a project
+          #    declaring dev under [dependency-groups] that passed only
+          #    `uv-groups: "dev"` still inherited `--extra dev`, giving
+          #      uv sync --frozen --extra dev --group dev
+          #    which uv aborts outright -- "Extra `dev` is not defined in the
+          #    project's `optional-dependencies` table", exit 2. The job died
+          #    here with every later step skipped, so a GATE went red reporting a
+          #    measurement it never took.
+          #
+          # 2. Flipping that default to "" would break the opposite class of
+          #    caller, and SILENTLY. Extras are never implicit in uv: a bare
+          #    `uv sync --frozen` against a project whose dev lives in
+          #    [project.optional-dependencies] installs the project ALONE and
+          #    exits 0, so lint/test would then run against a partial
+          #    environment and could pass vacuously -- the same class of bug as
+          #    (1), just quieter. GROUPS do not share this hazard: uv's own
+          #    default-groups installs a `dev` group with no flag at all, which
+          #    is why PEP 735 callers need nothing from this input.
+          #
+          # Hence the sentinel "auto" rather than any fixed value: resolve from
+          # the project's own tables. It is the default everywhere except
+          # python-security.yml, which audits what SHIPS and so defaults to ""
+          # on purpose. An EXPLICIT value is never second-guessed -- only
+          # validated, so a name that exists in the wrong table (or is simply a
+          # typo) fails HERE naming the real cause, instead of in uv naming only
+          # the symptom.
+          python3 - <<'PYEOF'
+          import os, sys
+
+          try:
+              import tomllib  # Python 3.11+
+          except ImportError:  # pragma: no cover - callers may pin an older Python
+              tomllib = None
+
+
+          def scan(path):
+              """Minimal fallback parse: key names under the two tables we care about."""
+              extras, groups, table = set(), set(), None
+              with open(path, encoding="utf-8") as fh:
+                  for raw in fh:
+                      line = raw.strip()
+                      if not line or line.startswith("#"):
+                          continue
+                      if line.startswith("["):
+                          table = line.strip("[]").strip()
+                      elif table in ("project.optional-dependencies", "dependency-groups") and "=" in line:
+                          key = line.split("=", 1)[0].strip().strip("\"'")
+                          if key:
+                              (extras if table.startswith("project") else groups).add(key)
+              return extras, groups
+
+
+          def load(path):
+              if tomllib:
+                  with open(path, "rb") as fh:
+                      doc = tomllib.load(fh)
+                  return (
+                      set(doc.get("project", {}).get("optional-dependencies", {})),
+                      set(doc.get("dependency-groups", {})),
+                  )
+              return scan(path)
+
+
+          auto = os.environ["UV_AUTO_EXTRA"]
+          req_extras = os.environ.get("UV_EXTRAS", "")
+          req_groups = os.environ.get("UV_GROUPS", "").split()
+
+          if not os.path.exists("pyproject.toml"):
+              print(
+                  "::error title=Install deps misconfigured::no pyproject.toml in "
+                  f"{os.getcwd()} -- check this workflow's `working-directory` input."
+              )
+              sys.exit(1)
+
+          try:
+              extras, groups = load("pyproject.toml")
+          except Exception as exc:  # noqa: BLE001 - a malformed table must not mask itself
+              print(f"::warning title=pyproject.toml parse failed::{exc} -- falling back to a line scan.")
+              extras, groups = scan("pyproject.toml")
+
+          if req_extras.strip() == "auto":
+              if auto in extras:
+                  resolved = [auto]
+                  why = f"'{auto}' is declared under [project.optional-dependencies]"
+              elif auto in groups:
+                  resolved = []
+                  why = (
+                      f"'{auto}' is a PEP 735 [dependency-groups] group, not an extra; "
+                      "uv installs it without --extra"
+                  )
+              else:
+                  resolved = []
+                  why = f"this project declares no '{auto}' extra and no '{auto}' group"
+              print(f"uv-extras=auto resolved to {resolved or '(none)'}: {why}")
+          else:
+              resolved = req_extras.split()
+              # `auto` is resolved from the whole value, never per word: the input is
+              # split into one --extra per word, so "auto grpc" has no coherent meaning
+              # (half-inferred, half-explicit). Reject it here rather than letting it
+              # become a literal `--extra auto`.
+              if "auto" in resolved:
+                  print(
+                      "::error title=Install deps misconfigured::`uv-extras` takes EITHER the"
+                      " literal sentinel \"auto\" on its own OR an explicit space-separated"
+                      f" list of extras, never a mix -- got {req_extras!r}. Name every extra"
+                      " you want explicitly, or pass \"auto\" alone to infer from"
+                      " [project.optional-dependencies]."
+                  )
+                  sys.exit(1)
+              missing = [e for e in resolved if e not in extras]
+              if missing:
+                  hint = ""
+                  if any(e in groups for e in missing):
+                      hint = (
+                          f" {missing} IS declared under PEP 735 [dependency-groups] -- pass it as"
+                          " `uv-groups`, not `uv-extras`."
+                      )
+                  print(
+                      f"::error title=Install deps misconfigured::`uv-extras` requested {missing},"
+                      " but this project's [project.optional-dependencies] table declares"
+                      f" {sorted(extras) or 'nothing'}.{hint} Left to uv this aborts with"
+                      " 'Extra `X` is not defined in the project's `optional-dependencies` table',"
+                      " which names the symptom rather than this cause."
+                  )
+                  sys.exit(1)
+
+          missing_groups = [g for g in req_groups if g not in groups]
+          if missing_groups:
+              hint = ""
+              if any(g in extras for g in missing_groups):
+                  hint = (
+                      f" {missing_groups} IS declared under [project.optional-dependencies] --"
+                      " pass it as `uv-extras`, not `uv-groups`."
+                  )
+              print(
+                  f"::error title=Install deps misconfigured::`uv-groups` requested {missing_groups},"
+                  " but this project's PEP 735 [dependency-groups] table declares"
+                  f" {sorted(groups) or 'nothing'}.{hint}"
+              )
+              sys.exit(1)
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"extras={' '.join(resolved)}\n")
+          PYEOF
+
+      - name: Install deps (frozen)
+        env:
+          UV_EXTRAS: ${{ steps.uvdeps.outputs.extras }}
           UV_GROUPS: ${{ inputs.uv-groups }}
         run: |
           set -euo pipefail
