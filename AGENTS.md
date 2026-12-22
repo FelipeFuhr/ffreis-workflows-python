@@ -36,6 +36,17 @@ sonar:
 
 This produces an explicit "Skipped" status on fork PRs rather than a silent success.
 
+**A green self-test does not mean the inputs are covered.** `examples/hello`
+declares `dev` only under `[project.optional-dependencies]`, so every
+reusable-workflow call in `self-test.yml` exercises the legacy packaging shape
+and nothing else — the PEP 735 `[dependency-groups]` shape had *no* coverage,
+which is exactly how the `uv-extras` defect in rule 7 shipped and survived ~12
+weeks. When an input admits several caller shapes, cover them in a **bats suite
+under `scripts/tests/`** that extracts the shipped step via
+`extract_step_script.py` (see the `unit-tests` job comment in `self-test.yml`,
+and `uv_extras_resolution.bats`). That runs offline, costs no CI minutes, and
+covers shapes a single example project structurally cannot.
+
 ---
 
 ### 2. No silent failures
@@ -112,7 +123,62 @@ uses: SonarSource/sonarqube-scan-action@<sha> # nosemgrep: generic.secrets.secur
 
 ---
 
-### 7. `python-mutation.yml`'s `in-diff` is file-level, and `--paths-to-mutate` is comma/colon-separated, never space-separated
+### 7. An input default must be valid for every *correctly-configured* caller, not just the one you wrote it for
+
+A default that composes into an invalid command is a defect in this repo, not a
+caller misconfiguration — these workflows are consumed by ~90 repos, and a
+caller only discovers the breakage when it bumps its pin.
+
+The canonical case, fixed in v1.8.0: `uv-extras` defaulted to the literal
+`"dev"`, which assumes `[project.optional-dependencies]`. For a PEP 735 project
+declaring dev under `[dependency-groups]`, a caller that did everything right
+(`uv-groups: "dev"`) still inherited `--extra dev`, and
+`uv sync --frozen --extra dev --group dev` **aborts** (exit 2). The job died at
+install with every later step skipped, which surfaced as a red *score* gate that
+never measured anything. It silently disabled mutation testing in two repos for
+~12 weeks, and **62 of 71 consuming repos had already hand-patched
+`uv-extras: ""` into every caller** — a fleet-wide workaround is the signal that
+the default, not the callers, is wrong.
+
+Rules this leaves behind:
+
+- **Two inputs covering legacy-vs-modern mechanisms for one thing must not
+  contradict each other.** A `workflow_call` input cannot tell "defaulted" from
+  "explicitly passed" — GitHub substitutes the default either way — so
+  "mutual awareness" requires a **sentinel**. Hence `uv-extras: "auto"`, which
+  resolves against the project's own tables. Verified fleet-wide that no
+  project declares an extra or group named `auto`.
+- **Do not "fix" a bad default by flipping it to empty** without measuring the
+  opposite direction. Flipping `uv-extras` to `""` would have broken 5 jobs in 3
+  repos *silently* — extras are never implicit in uv, so those callers would
+  have installed the project alone, exited 0, and then linted a partial
+  environment. Both directions were reproduced with `uv sync --dry-run` before
+  anything changed.
+- **Validate explicit values loudly, in their own preflight step.** A name in
+  the wrong table, or a typo, must fail naming *that*, not leave the caller
+  uv's symptom-only abort. See the `Resolve uv extras/groups` step, which is
+  byte-identical across all eleven workflows and asserted so by
+  `scripts/tests/uv_extras_resolution.bats`.
+- **A plain path default is a different class and is NOT this defect.**
+  `source-dirs: "src tests"`, `test-dir: "tests/unit_tests"` etc. fail loudly
+  with the tool naming the exact missing path (verified: ruff exits 2
+  "Failed to format tests: No such file or directory"; pytest exits 4 "file or
+  directory not found"). That is caller misconfiguration with a self-describing
+  error — leave it alone.
+
+### 8. A threshold must match the scope of what was measured
+
+`python-mutation.yml` carries both `threshold` (whole-repo) and
+`in-diff-threshold` (changed files only). Reusing the whole-repo floor for an
+`in-diff` run is wrong *by construction*, not mistuned: it is a floor under an
+average, so it asserts every individually-touched file is at or above the repo
+mean. Never "fix" a scope mismatch by tuning the number — add the scoped input
+and say which scope it gates, in the failure message as well as the
+description. `scripts/tests/mutation_threshold_scope.bats` pins this, including
+that a scheduled whole-repo run must **ignore** `in-diff-threshold` so the
+strict sweep cannot be silently loosened.
+
+### 9. `python-mutation.yml`'s `in-diff` is file-level, and `--paths-to-mutate` is comma/colon-separated, never space-separated
 
 mutmut has no native diff/incremental mode — confirmed directly against the CLI
 (`mutmut run --help`, 2.5.1 through the current 3.8.0 latest: no diff flag exists
