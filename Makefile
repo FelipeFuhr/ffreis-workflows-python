@@ -36,8 +36,16 @@ lint:
 ## test-scripts: Run bats tests covering the embedded workflow-step shell scripts
 test-scripts:
 	@echo "==> Running workflow script unit tests (bats)..."
+	@# TERM defaulted because lefthook allocates a PTY for its hooks but does not
+	@# set TERM. bats then picks its pretty formatter (stdout is a tty), that
+	@# formatter calls tput, and tput exits non-zero with "No value for $$TERM
+	@# and no -T specified" BEFORE running a single test. The pre-push hook
+	@# therefore failed with "Error 2" and zero test output, which reads as a
+	@# test failure but is a harness failure — the exact confusion this repo's
+	@# own scorers go out of their way to distinguish. Reproduced on an
+	@# untouched suite via `script -qec "bats ..." /dev/null` with TERM unset.
 	@if command -v bats > /dev/null 2>&1; then \
-		bats scripts/tests/; \
+		TERM="$${TERM:-dumb}" bats scripts/tests/; \
 	else \
 		echo "bats not found; skipping workflow script unit tests."; \
 		echo "Install bats from https://github.com/bats-core/bats-core#installation to run them locally."; \
