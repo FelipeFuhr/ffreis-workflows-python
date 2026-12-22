@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.8.0](https://github.com/FelipeFuhr/ffreis-workflows-python/compare/v1.7.0...v1.8.0) (2026-12-22)
+
+
+### Features
+
+* **inputs:** fix defaults that compose into invalid commands ([#124](https://github.com/FelipeFuhr/ffreis-workflows-python/issues/124)) ([d2e4493](https://github.com/FelipeFuhr/ffreis-workflows-python/commit/d2e44937bbbad5eee093cfe5b8bbff434d7ef43f))
+
 ## [1.7.0](https://github.com/FelipeFuhr/ffreis-workflows-python/compare/v1.6.0...v1.7.0) (2026-10-21)
 
 
