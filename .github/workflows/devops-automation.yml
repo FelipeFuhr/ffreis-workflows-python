@@ -38,6 +38,14 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
+      # general-release-please's job also requests issues: write at the ref
+      # pinned below. A caller cannot grant less than its callee requests,
+      # so without this GitHub rejects the whole workflow when it builds
+      # the run graph -- startup_failure, no log, no job, nothing to read.
+      # The gap arrived with the v1.5.0 repin (#90, 2026-07-20); this
+      # workflow has not run on main since, so it has not fired yet --
+      # the next push to main would have been the first.
+      issues: write
     uses: FelipeFuhr/ffreis-workflows-general/.github/workflows/general-release-please.yml@3858e9e74c805067e454740b195372c7195f333b # v1.5.0
     with:
       target-branch: "main"
