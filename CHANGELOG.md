@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.8.0](https://github.com/FelipeFuhr/ffreis-workflows-python/compare/v1.7.0...v1.8.0) (2026-12-28)
+
+
+### Features
+
+* **inputs:** fix defaults that compose into invalid commands ([#124](https://github.com/FelipeFuhr/ffreis-workflows-python/issues/124)) ([d2e4493](https://github.com/FelipeFuhr/ffreis-workflows-python/commit/d2e44937bbbad5eee093cfe5b8bbff434d7ef43f))
+
+
+### Bug Fixes
+
+* **ci:** grant issues: write to the release-please job ([#126](https://github.com/FelipeFuhr/ffreis-workflows-python/issues/126)) ([37b4426](https://github.com/FelipeFuhr/ffreis-workflows-python/commit/37b44262db45dd89e78807a5ca54004b22b34b48))
+* **python-security:** give pip-audit a /tmp cache dir, not $HOME ([#127](https://github.com/FelipeFuhr/ffreis-workflows-python/issues/127)) ([57edac7](https://github.com/FelipeFuhr/ffreis-workflows-python/commit/57edac76d62c07314d304b3a7a435028e94c102d))
+
 ## [1.7.0](https://github.com/FelipeFuhr/ffreis-workflows-python/compare/v1.6.0...v1.7.0) (2026-10-21)
 
 
