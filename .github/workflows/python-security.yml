@@ -302,6 +302,20 @@ jobs:
           IGNORE_VULNS: ${{ inputs.ignore-vulns }}
         run: |
           set -euo pipefail
+          # pip-audit resolves its cache dir via platformdirs, which refuses to
+          # create anything under $HOME when $HOME itself is world-writable
+          # without the sticky bit (confirmed against platformdirs' own
+          # _paths.py: policy "user" checks S_IWOTH, not S_IWGRP) -- true on
+          # this fleet's self-hosted runner image, where /home/runner is
+          # mode 777 so any UID the container runs as can write to it:
+          # PermissionError: /home/runner, writable by another user.
+          # /tmp carries the sticky bit (mode 1777), so platformdirs' check
+          # passes there; scope it per-invocation since the runner is reused
+          # across jobs.
+          export XDG_CACHE_HOME
+          XDG_CACHE_HOME="$(mktemp -d /tmp/pip-audit-cache.XXXXXX)"
+          trap 'rm -rf "$XDG_CACHE_HOME"' EXIT
+
           ignore_args=()
           if [[ -n "$IGNORE_VULNS" ]]; then
             IFS=',' read -r -a ignore_arr <<< "$IGNORE_VULNS"
